@@ -2,6 +2,7 @@
 // Default / Plan / Max is a different setting and must not be used here.
 export const buildBaseModels = [
     ['gemini-4-argon', 'Gemini 4 Argon'],
+    ['gemini-4-hydrogen', 'Gemini 4 Hydrogen'],
     ['gemini-3.8-flash', 'Gemini 3.8 Flash'],
 ];
 export const buildThinkingLevels = ['low', 'medium', 'high'];

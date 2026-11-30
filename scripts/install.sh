@@ -12,6 +12,7 @@ for argument in "$@"; do
   esac
 done
 command -v node >/dev/null || { echo '需要 Node.js 22+（推荐 24 LTS）和 npm' >&2; exit 1; }
+command -v npm >/dev/null || { echo '需要 npm' >&2; exit 1; }
 node -e 'if(Number(process.versions.node.split(".")[0])<22)process.exit(1)' || { echo '需要 Node.js 22+' >&2; exit 1; }
 if [ "$(id -u)" = '0' ]; then echo '请使用独立的非 root 用户安装和运行；浏览器保留 sandbox。' >&2; exit 1; fi
 umask 077

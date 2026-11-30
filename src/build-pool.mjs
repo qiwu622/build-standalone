@@ -1,3 +1,5 @@
+import {buildBaseModels} from './build-thinking.mjs';
+
 // Persistent, model-specific account failover. This records observed availability,
 // not an invented Google subscription balance.
 const fail = (message,status,extra={}) => Object.assign(new Error(message),{status,...extra});
@@ -38,6 +40,12 @@ export class BuildAccountPool {
         });
         for(const a of this.roster) {
             this.state.accounts[a.id] ||= {models:{}};
+            const state = this.state.accounts[a.id];
+            // Older releases blocked a whole account as soon as it reported Free.
+            if (state.blocked === 'subscription_required') {
+                delete state.blocked;
+                delete state.blockedReason;
+            }
             Object.assign(this.state.accounts[a.id],{id:a.id,email:a.email||null,name:a.name,authUser:a.auth_user||'0'});
         }
         for(const id of Object.keys(this.state.accounts)) if(!this.roster.some(a=>a.id===id))delete this.state.accounts[id];
@@ -55,7 +63,7 @@ export class BuildAccountPool {
     modelState(id,model) {return this.state.accounts[id].models[model] ||= {successes:0,attempts:0,quotaFailures:0};}
     eligible(a,model) {const s=this.state.accounts[a.id];return a.enabled!==false && !s.blocked && !(s.models[model]?.cooldownUntil>this.now());}
     async prefer(id,model='gemini-4-argon') {
-        if(!['gemini-4-argon','gemini-3.8-flash'].includes(model))throw fail('不支持的 Build 模型',400);
+        if(!buildBaseModels.some(([id])=>id===model))throw fail('不支持的 Build 模型',400);
         const account=this.roster.find(a=>a.id===id);
         if(!account)throw fail('账号不在 Build 账号池中',404);
         if(!this.eligible(account,model))throw fail('该账号当前需重新登录或正在冷却，不能设为优先账号',409);
@@ -100,7 +108,7 @@ export class BuildAccountPool {
         }
         const available=this.roster.filter(a=>a.enabled!==false&&!this.state.accounts[a.id].blocked&&(!request.accountAvailable||request.accountAvailable(a.id)));
         const next=available.map(a=>this.state.accounts[a.id].models[model]?.cooldownUntil).filter(t=>t>this.now());
-        if(!available.length)throw fail('Build 账号池没有已登录且可用的订阅账号，请重新导入账号',503);
+        if(!available.length)throw fail('Build 账号池没有已登录且可用的账号，请检查账号连接',503);
         if(available.every(a=>{const m=this.state.accounts[a.id].models[model];return m?.cooldownReason==='permission_denied'&&m.cooldownUntil>this.now();}))throw fail('Build 账号池当前账号均没有此模型的调用权限；请检查订阅、账号权限或重新导入账号',403);
         if(available.some(a=>{const m=this.state.accounts[a.id].models[model];return m?.cooldownReason==='app_unavailable'&&m.cooldownUntil>this.now();}))throw fail('Build 可用账号的应用尚未就绪或模型权限不足，请检查账号接入状态后重试',503);
         const retryAt=next.length?Math.min(...next):this.now()+60000;
@@ -113,7 +121,7 @@ export class BuildAccountPool {
                 const s=this.state.accounts[a.id];
                 return {id:a.id,name:a.name,email:a.email,authUser:a.auth_user||'0',blocked:s.blocked||null,reason:s.blockedReason||null,
                     quotaCheckedAt:s.quota?.checkedAt||null,quotaSource:s.quota?.source||null,
-                    models:Object.fromEntries(['gemini-4-argon','gemini-3.8-flash'].map(model=>{
+                    models:Object.fromEntries(buildBaseModels.map(([model])=>{
                         const m=s.models[model]||{};
                         return [model,{status:s.blocked||(m.cooldownUntil>this.now()?({permission_denied:'permission_required',app_unavailable:'connection_required'}[m.cooldownReason]||'cooling'):m.lastSuccessAt?'available':'unverified'),remaining:null,limit:null,quotaNote:s.quota?.models?.[model]?.note||'剩余次数尚未获取',
                             successes:m.successes||0,quotaFailures:m.quotaFailures||0,lastSuccessAt:m.lastSuccessAt||null,lastError:m.lastError||null,

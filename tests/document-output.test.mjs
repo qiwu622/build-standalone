@@ -18,8 +18,8 @@ function snapshot({file=name,project=applet,gen=generation,number=1,status=1,sha
 const wire=(steps=[snapshot()],project=applet)=>JSON.stringify([[[null,null,steps,project]]]);
 
 test('Chinese document variants preserve base model and thinking; unknown aliases fail',()=>{
- assert.equal(buildModels.length,16);
- for(const [id] of buildModels){const result=resolveBuildModel(id);assert.ok(['gemini-4-argon','gemini-3.8-flash'].includes(result.model));assert.equal(result.outputMode==='document',id.endsWith('-抗截断'));}
+ assert.equal(buildModels.length,24);
+ for(const [id] of buildModels){const result=resolveBuildModel(id);assert.ok(['gemini-4-argon','gemini-4-hydrogen','gemini-3.8-flash'].includes(result.model));assert.equal(result.outputMode==='document',id.endsWith('-抗截断'));}
  assert.deepEqual(resolveBuildModel('gemini-3.8-flash-low-抗截断'),{model:'gemini-3.8-flash',displayName:'Gemini 3.8 Flash',thinkingLevel:'low',outputMode:'document'});
  for(const id of ['gemini-4-argon-foo-抗截断','gemini-4-argon-抗截断-抗截断','no-model'])assert.throws(()=>resolveBuildModel(id));
 });

@@ -9,6 +9,17 @@ export {buildModels} from './build-thinking.mjs';
 
 const failure = (message, status = 502,code='build_execution_failed') => new AppError(message,status,code);
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+export const buildUsageScript = String.raw`(() => {
+    const settings = [...document.querySelectorAll('[role="dialog"], mat-dialog-container')]
+        .find(el => el.checkVisibility() && el.querySelector('[aria-label="Select the model for chat"]'));
+    if (!settings) return null;
+    const visible = [...settings.querySelectorAll('button,[role="button"]')]
+        .filter(el => el.checkVisibility())
+        .map(el => el.innerText?.trim().replace(/\s+/g,' ') || '');
+    const free = visible.some(text => /^Free requests\b.*\bcurrently using free tier requests\b/i.test(text));
+    const subscription = visible.some(text => /\busing your Google AI subscription for requests in chat\b/i.test(text));
+    return free === subscription ? null : free ? 'free' : 'subscription';
+})()`;
 const composerSelector = placeholder => `:is(textarea,[contenteditable="true"],[contenteditable="plaintext-only"])[placeholder=${JSON.stringify(placeholder)}]`;
 export function googleErrorSummary(raw) {
     const clean=String(raw).trim().replace(/^\)\]\}'\s*/,'');
@@ -145,10 +156,13 @@ export class BuildChatWorker {
             await send('Input.dispatchMouseEvent',{type:'mouseReleased',x:point.x,y:point.y,button:'left',buttons:0,clickCount:1},sid);
             return;
         }
-        const labels=({'设置':['设置','Settings'],'关闭面板':['关闭面板','Close panel']})[label]||[label];
+        const labels=({
+            '设置':['设置','Settings'],'关闭面板':['关闭面板','Close panel'],
+            'Gemini 4 Hydrogen':['Gemini 4 Hydrogen','Gemini 4 Hydrogen (default)','Gemini 4 Hydrogen, New','Gemini 4 Hydrogen New'],
+        })[label]||[label];
         for(let attempt=0;attempt<20;attempt++) {
             this.aborted(this.current);
-            const ok = await this.evaluate(send, sid, `(() => { const labels=${JSON.stringify(labels)}; const el = [...document.querySelectorAll('button,[role="menuitem"],[role="option"],[role="combobox"]')].find(e => labels.includes(e.getAttribute('aria-label')) || labels.includes(e.innerText.trim())); if(!el || el.disabled || el.getAttribute('aria-disabled')==='true')return false;el.click();return true; })()`);
+            const ok = await this.evaluate(send, sid, `(() => { const labels=${JSON.stringify(labels)}; const el = [...document.querySelectorAll('button,[role="menuitem"],[role="option"],[role="combobox"]')].find(e => e.checkVisibility() && (labels.includes(e.getAttribute('aria-label')) || labels.includes(e.innerText.trim().replace(/\\s+/g,' ')))); if(!el || el.disabled || el.getAttribute('aria-disabled')==='true')return false;el.click();return true; })()`);
             if(ok)return;
             await sleep(200);
         }
@@ -178,6 +192,7 @@ export class BuildChatWorker {
         request.thinkingLevel=resolved.thinkingLevel;
         request.upstreamModel=resolved.model;
         request.googleThinkingLevel=null;
+        request.buildUsage=null;
         const context=makeAttachmentContext(buildInput(body),{documentOutput:resolved.outputMode==='document'});
         const output=context.outputDocument;
         const documents=output?(this.documentTransport||new BuildDocumentOutput(this)):null;
@@ -218,22 +233,20 @@ export class BuildChatWorker {
                 }
             });
             await send('Network.enable',output?{maxTotalBufferSize:32*1024*1024,maxResourceBufferSize:32*1024*1024}:{},sid);
-            request.stage='wait_ready';await this.log('request_stage',{},request);let state = await this.wait(send, sid, s=>s.ready,45000,{allowPreviousResponseError:true});
-            // A previous conversation's error is not the outcome of
-            // this distinct, unsent request. Preserve the old reply in history,
-            // open a clean chat, and require all errors to clear before uploads.
-            if(state.error){
-                await this.context(send,sid,'before_previous_error_reset',request);
-                await this.click(send,sid,'New chat');await this.click(send,sid,'Start new chat');
-                state=await this.wait(send,sid,s=>s.ready&&!s.running&&s.count===0);
-                await this.log('previous_response_error_cleared',{code:'previous_response_error'},request);
-            }
+            request.stage='wait_ready';await this.log('request_stage',{},request);const state = await this.wait(send, sid, s=>s.ready,45000,{allowPreviousResponseError:true});
+            const hadPreviousError=Boolean(state.error);
             // Offline Build tasks can outlive a browser restart. Cancel only the
             // dedicated proxy app's orphaned task before starting a fresh chat.
             if(state.running) {
                 await this.evaluate(send,sid,`document.querySelector('button[aria-label="Send"].running')?.click()`);
-                state=await this.wait(send,sid,s=>s.ready&&!s.running,15000);
+                await this.wait(send,sid,s=>s.ready&&!s.running,15000);
             }
+            await this.context(send,sid,'before_new_chat',request);
+            request.stage='new_chat';await this.click(send,sid,'New chat');
+            await this.click(send,sid,'Start new chat');
+            await this.wait(send,sid,s=>s.ready&&!s.running&&s.count===0);
+            await this.context(send,sid,'after_new_chat',request);
+            if(hadPreviousError)await this.log('previous_response_error_cleared',{code:'previous_response_error'},request);
             await this.context(send,sid,'before_file_operations',request);
             // Recover only actual legacy bridge files. New attachment
             // requests do not otherwise open, save, or edit the project tree.
@@ -242,25 +255,24 @@ export class BuildChatWorker {
                 if(legacy.files.some(name=>managedContextName.test(name)))await this.contextTransport.clear(send,sid);
             }
             if(documents){await documents.prepare(send,sid,output);documentPrepared=true;}
-            // Start a fresh chat before attaching this request's context.
-            request.stage='account_verification_after_files';await this.log('request_stage',{},request);
-            await this.context(send,sid,'before_new_chat',request);
-            request.stage='new_chat';await this.click(send, sid, 'New chat');
-            await this.click(send, sid, 'Start new chat');
-            await this.wait(send, sid, s => s.ready && s.count === 0);
-            await this.context(send,sid,'after_new_chat',request);
+            await this.context(send,sid,'after_file_operations',request);
             request.stage='attachment_upload';await this.log('request_stage',{},request);
             await transport.clear(send,sid);
             const uploadStarted=Date.now();await transport.upload(send,sid,context);
             request.contextUploadMs=Date.now()-uploadStarted;
             await this.log('context_uploaded',{durationMs:request.contextUploadMs,contextMode:context.mode,reason:JSON.stringify({mode:'chat_attachment',bytes:context.bytes,files:context.files.map(f=>f.name)})},request);
             await this.context(send,sid,'after_attachment_upload',request);
-            // Select the real UI model and leave the Usage setting on the Google AI plan.
+            // Read Usage from the current settings, never from the chat transcript.
             request.stage='subscription_and_model';await this.click(send, sid, '设置');
-            const usesPlan = await this.evaluate(send, sid, `/using your Google AI subscription for requests in chat/.test(document.body.innerText)`);
-            if (!usesPlan) {
+            request.buildUsage = await this.evaluate(send, sid, buildUsageScript);
+            await this.log('google_build_usage',{planTier:request.buildUsage||'unverified'},request);
+            if (request.buildUsage !== 'free' && request.buildUsage !== 'subscription') {
                 await this.click(send, sid, '关闭面板');
-                throw Object.assign(failure('Build 当前没有使用 Google AI 订阅，已阻止请求以避免转入 API 计费',403),{rotationReason:'subscription_required'});
+                throw Object.assign(failure('无法确认 Build 使用免费额度或 Google AI 订阅，请在 Usage 中核对当前选项',403,'build_usage_unverified'),{rotationReason:'app_unavailable'});
+            }
+            if (request.buildUsage === 'free' && resolved.model === 'gemini-4-argon') {
+                await this.click(send, sid, '关闭面板');
+                throw Object.assign(failure('Google 当前 Free 档位未开放 Gemini 4 Argon',403),{rotationReason:'model_permission_denied'});
             }
             await this.click(send, sid, 'Select the model for chat');
             await this.click(send, sid, resolved.displayName === 'Gemini 4 Argon' ? 'Gemini 4 Argon, Paid' : resolved.displayName);

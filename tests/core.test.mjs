@@ -82,6 +82,16 @@ test('quota failures rotate once, share base state, and persist cooldown through
   accounts[0].enabled=false;await pool.sync(accounts);accounts[0].enabled=true;await pool.sync(accounts);await pool.imported('a');assert.equal(pool.eligible(accounts[0],'gemini-4-argon'),false);
   assert.equal(pool.eligible(accounts[0],'gemini-3.8-flash'),true);now=160001;assert.equal(pool.eligible(accounts[0],'gemini-4-argon'),true);
 });
+test('old subscription-only blocks are rechecked while login blocks stay in force',async()=>{
+  const state={accounts:{free:{models:{},blocked:'subscription_required',blockedReason:'旧版要求订阅'},
+    expired:{models:{},blocked:'login_required'}}};
+  const pool=new BuildAccountPool({state});
+  const accounts=[{id:'free'},{id:'expired'}];
+  await pool.sync(accounts);
+  assert.equal(pool.eligible(accounts[0],'gemini-4-hydrogen'),true);
+  assert.equal(pool.eligible(accounts[1],'gemini-4-hydrogen'),false);
+});
+
 test('content refusal, configuration failures and cancellation never rotate',async()=>{
   for(const failure of [safeFailure('content_refused'),Object.assign(new Error('思考档位不符'),{status:502}),Object.assign(new Error('已取消'),{status:499})]){
     const pool=new BuildAccountPool();await pool.sync([{id:'a'},{id:'b'}]);let calls=0;

@@ -1,12 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {BuildChatWorker} from '../src/build-chat.mjs';
+import {runInNewContext} from 'node:vm';
+import {BuildChatWorker,buildUsageScript} from '../src/build-chat.mjs';
 import {body} from './helpers.mjs';
 import {parseCompletion} from '../src/protocol.mjs';
 import {encodeEnvelope} from '../extensions/build-standalone-adapter/transport.js';
 import {BuildFileContext} from '../src/build-file-context.mjs';
 
-function fixture({level='low',wireLevel=level,wireModel='gemini-4-argon',wireUser='0',wire=true,context=false,cleanupFails=false,text='VERIFIED',apiBody,threshold,initialState,withMarker=true}={}) {
+function fixture({level='low',wireLevel=level,wireModel='gemini-4-argon',wireUser='0',wire=true,context=false,cleanupFails=false,text='VERIFIED',apiBody,threshold,initialState,withMarker=true,usage='subscription',header='Gemini 4 Argon'}={}) {
   const listeners=new Set(),events=[],request={};const testSegments=[{message:0,part:0,role:'system',source:'main',placement:'inline',text:'PRESET'}, {message:1,part:0,role:'user',source:'chatHistory-1',placement:'file',text:'HISTORY'}];const input=parseCompletion(apiBody||(context?{model:'build-st/gemini-4-argon-'+level,messages:[encodeEnvelope(testSegments,'normal',30)]}:{...body,model:'gemini-4-argon-'+level}));
   const send=async()=>({});send.onEvent=fn=>{listeners.add(fn);return()=>listeners.delete(fn);};
   const worker=new BuildChatWorker({cdp:fn=>fn(send),responseSettleMs:1,pollInterval:2,contextThreshold:threshold??(context?1:96*1024)});
@@ -14,7 +15,7 @@ function fixture({level='low',wireLevel=level,wireModel='gemini-4-argon',wireUse
   let page=initialState,submitted=false;
   worker.click=async(_send,_sid,label)=>{events.push(label);if(initialState&&label==='Start new chat')page={ready:true,count:0,running:false,error:'',pageError:'',responseError:''};};worker.configureThinking=async(_send,_sid,value)=>events.push('thinking:'+value);
   let ctx,composer;
-  worker.evaluate=async(_send,_sid,script)=>script.includes('using your Google AI subscription')?true:script.includes('const responses')?(page&&!submitted?page:{ready:true,count:1,running:false,text:ctx?.marker&&withMarker?ctx.marker+'\n'+text:text,header:'Gemini 4 Argon'}):null;
+  worker.evaluate=async(_send,_sid,script)=>script===buildUsageScript?usage:script.includes('const responses')?(page&&!submitted?page:{ready:true,count:1,running:false,text:ctx?.marker&&withMarker?ctx.marker+'\n'+text:text,header}):null;
   worker.fillAndSend=async(_send,_sid,prompt)=>{composer=prompt;events.push('Send');submitted=true;if(!wire)return;const data=Array(19).fill(null);data[7]='models/'+wireModel;data[18]=[null,null,null,{low:1,medium:2,high:3}[wireLevel]];
     for(const fn of listeners)fn({sessionId:'page',method:'Network.requestWillBeSent',params:{requestId:'fixture',request:{method:'POST',url:'https://alkalimakersuite-pa.clients6.google.com/CodeAssistantOffline',headers:{'x-goog-authuser':wireUser},postData:JSON.stringify(data)}}});
   };
@@ -26,6 +27,32 @@ function fixture({level='low',wireLevel=level,wireModel='gemini-4-argon',wireUse
 const googlePolicyRefusal="error\nThe model output could not be generated. This output contains sensitive words that violate Google's [Generative AI Prohibited Use policy](https://policies.google.com/terms/generative-ai/use-policy).";
 const googleFilterRefusal="error\nThis request was blocked by Gemini's filters. They can occasionally trigger by mistake on safe coding, security, or biology-related queries. Please try rephrasing your prompt. You can [send feedback](https://ai.google.dev/gemini-api/docs/troubleshooting#file-bug) or read more about [our policies here](https://policies.google.com/terms/generative-ai/use-policy).";
 const previousRefusal={ready:true,count:1,running:false,error:googlePolicyRefusal,pageError:'',responseError:googlePolicyRefusal};
+
+test('Usage is recognized only in current visible chat settings',()=>{
+  const button=(text,visible=true)=>({innerText:text,checkVisibility:()=>visible});
+  const free=button("Free requests\nYou're currently using free tier requests.\nSelect an API key");
+  const paid=button('Using your Google AI subscription for requests in chat.');
+  const api=button('Using a paid API key for requests in chat.');
+  const settings=(buttons,visible=true)=>({checkVisibility:()=>visible,querySelector:()=>true,querySelectorAll:()=>buttons});
+  const inspect=(dialogs)=>runInNewContext(buildUsageScript,{document:{body:free,querySelectorAll:()=>dialogs}});
+  assert.equal(inspect([settings([free])]),'free');
+  assert.equal(inspect([settings([paid])]),'subscription');
+  assert.equal(inspect([settings([api])]),null);
+  assert.equal(inspect([settings([free,paid])]),null);
+  assert.equal(inspect([settings([free],false),settings([api])]),null);
+});
+
+test('Free can send Hydrogen, blocks Argon before send, and refuses unknown usage',async()=>{
+  const hydrogen=fixture({usage:'free',wireModel:'gemini-4-hydrogen',header:'Gemini 4 Hydrogen',apiBody:{...body,model:'gemini-4-hydrogen-low'}});
+  assert.equal(await hydrogen.run(),'VERIFIED');
+  assert.equal(hydrogen.events.filter(x=>x==='Start new chat').length,1);
+  const argon=fixture({usage:'free'});
+  await assert.rejects(argon.run(),e=>e.status===403&&e.rotationReason==='model_permission_denied');
+  assert.ok(!argon.events.includes('Send'));
+  const unknown=fixture({usage:null});
+  await assert.rejects(unknown.run(),e=>e.code==='build_usage_unverified');
+  assert.ok(!unknown.events.includes('Send'));
+});
 
 test('document worker reads saved full answer instead of chat receipt then cleans up, with one generation',async()=>{
  const f=fixture({apiBody:{...body,model:'gemini-4-argon-low-抗截断'},text:'Saved the file.'}),answer='  完整正文\n😀\n  ';
@@ -48,6 +75,7 @@ test('ended previous response errors are cleared before a distinct new request u
   const f=fixture({initialState:{...previousRefusal,error,responseError:error},context:true});
   assert.equal(await f.run(),'VERIFIED');
   assert.ok(f.events.indexOf('Start new chat')<f.events.indexOf('attach'));
+  assert.equal(f.events.filter(x=>x==='Start new chat').length,1);
   assert.equal(f.events.filter(x=>x==='Send').length,1);
  }
 });

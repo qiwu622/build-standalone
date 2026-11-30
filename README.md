@@ -1,4 +1,10 @@
-# Build Standalone 0.7.0
+# Build Standalone 0.7.1
+
+0.7.1 按 Build 设置中的 Usage 识别 Free 与 Google AI 订阅，新增 `gemini-4-hydrogen`。Google 在 Free 模式显示为 Paid 的 Argon 请求会提示权限不足。常用浏览器连接器沿用 0.7.0。
+
+每个账号复用一个专用 Build 项目，每次调用只开一个新聊天。执行结束会清理本次托管附件和回复文档。当前 Build 网页的聊天列表仍会保留历史。
+
+Android 部署见 [Termux 安装和更新](docs/termux.md)。
 
 **源码公开 · 新增代码仅限非商用 · 二次创作必须署名 qiwu / qiwu622。** [许可范围](docs/licensing.md) · [公开版范围及抗截断使用](docs/public-release-scope.md)。旧 MIT 和第三方许可继续有效。
 
