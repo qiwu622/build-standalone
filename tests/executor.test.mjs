@@ -42,13 +42,26 @@ test('Usage is recognized only in current visible chat settings',()=>{
   assert.equal(inspect([settings([free],false),settings([api])]),null);
 });
 
-test('Free can send Hydrogen, blocks Argon before send, and refuses unknown usage',async()=>{
+test('Free can send Hydrogen, blocks Paid models before send, and refuses unknown usage',async()=>{
   const hydrogen=fixture({usage:'free',wireModel:'gemini-4-hydrogen',header:'Gemini 4 Hydrogen',apiBody:{...body,model:'gemini-4-hydrogen-low'}});
   assert.equal(await hydrogen.run(),'VERIFIED');
   assert.equal(hydrogen.events.filter(x=>x==='Start new chat').length,1);
   const argon=fixture({usage:'free'});
   await assert.rejects(argon.run(),e=>e.status===403&&e.rotationReason==='model_permission_denied');
   assert.ok(!argon.events.includes('Send'));
+  const neonOptions={wireModel:'gemini-4-neon',header:'Gemini 4 Neon',apiBody:{...body,model:'gemini-4-neon-low'}};
+  const neon=fixture({...neonOptions,usage:'free'});
+  await assert.rejects(neon.run(),e=>e.status===403&&e.rotationReason==='model_permission_denied');
+  assert.ok(!neon.events.includes('Send'));
+  const subscribed=fixture(neonOptions);
+  assert.equal(await subscribed.run(),'VERIFIED');
+  assert.ok(subscribed.events.indexOf('Gemini 4 Neon')<subscribed.events.indexOf('Send'));
+  let clicked=false;
+  const option={innerText:'Gemini 4 Neon\nNew\nPaid',checkVisibility:()=>true,getAttribute:()=>null,click:()=>{clicked=true;}};
+  const worker=new BuildChatWorker({});
+  worker.evaluate=async(_send,_sid,script)=>runInNewContext(script,{document:{querySelectorAll:()=>[option]}});
+  await worker.click(null,'page','Gemini 4 Neon');
+  assert.equal(clicked,true);
   const unknown=fixture({usage:null});
   await assert.rejects(unknown.run(),e=>e.code==='build_usage_unverified');
   assert.ok(!unknown.events.includes('Send'));

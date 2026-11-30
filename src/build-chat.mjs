@@ -159,6 +159,7 @@ export class BuildChatWorker {
         const labels=({
             '设置':['设置','Settings'],'关闭面板':['关闭面板','Close panel'],
             'Gemini 4 Hydrogen':['Gemini 4 Hydrogen','Gemini 4 Hydrogen (default)','Gemini 4 Hydrogen, New','Gemini 4 Hydrogen New'],
+            'Gemini 4 Neon':['Gemini 4 Neon','Gemini 4 Neon, New, Paid','Gemini 4 Neon New Paid','Gemini 4 Neon, Paid','Gemini 4 Neon Paid'],
         })[label]||[label];
         for(let attempt=0;attempt<20;attempt++) {
             this.aborted(this.current);
@@ -270,9 +271,9 @@ export class BuildChatWorker {
                 await this.click(send, sid, '关闭面板');
                 throw Object.assign(failure('无法确认 Build 使用免费额度或 Google AI 订阅，请在 Usage 中核对当前选项',403,'build_usage_unverified'),{rotationReason:'app_unavailable'});
             }
-            if (request.buildUsage === 'free' && resolved.model === 'gemini-4-argon') {
+            if (request.buildUsage === 'free' && ['gemini-4-argon','gemini-4-neon'].includes(resolved.model)) {
                 await this.click(send, sid, '关闭面板');
-                throw Object.assign(failure('Google 当前 Free 档位未开放 Gemini 4 Argon',403),{rotationReason:'model_permission_denied'});
+                throw Object.assign(failure('Google 当前 Free 档位未开放 '+resolved.displayName,403),{rotationReason:'model_permission_denied'});
             }
             await this.click(send, sid, 'Select the model for chat');
             await this.click(send, sid, resolved.displayName === 'Gemini 4 Argon' ? 'Gemini 4 Argon, Paid' : resolved.displayName);
