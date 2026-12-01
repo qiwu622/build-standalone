@@ -53,6 +53,8 @@ test('upload refuses foreign drafts and marks only this request as started',asyn
  await assert.rejects(transport.upload(null,'page',ctx),e=>e.code==='attachment_draft_not_empty');assert.equal(pastes,0);assert.equal(ctx.uploadStarted,undefined);
  let reads=0;transport.state=async()=>({ready:true,files:reads++?[{name:ctx.files[0].name,pending:false}]:[]});
  await transport.upload(null,'page',ctx);assert.equal(pastes,1);assert.equal(ctx.uploadStarted,true);
+ assert.equal(Object.hasOwn(ctx.files[0],'text'),false);
+ await transport.verify(null,'page',ctx);
 });
 
 test('first-use acknowledgement and upload failures are surfaced without sending',async()=>{

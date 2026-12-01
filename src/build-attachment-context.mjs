@@ -89,6 +89,8 @@ export class BuildAttachmentContext {
   if(context.files.some(f=>!managedAttachmentName.test(f.name)))throw new Error('Invalid managed attachment filename');
   context.uploadStarted=true;
   await this.worker.evaluate(send,sid,attachmentUploadExpression(context.files));
+  // The browser owns the uploaded copy. Verification and cleanup only use file names.
+  for(const file of context.files)delete file.text;
   const until=this.worker.current?.deadline??Infinity;
   do{
    this.worker.aborted(this.worker.current);

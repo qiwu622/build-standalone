@@ -17,13 +17,14 @@ export async function atomicJSON(file,value) {
 }
 export async function loadConfig({file=process.env.BUILD_CONFIG||join(projectRoot,'config.json'),overrides={}}={}) {
   const raw=await readJSON(file,{});
-  const config={host:'127.0.0.1',port:8787,publicOrigin:'',dataDir:'./data',browserPath:'',headless:true,requestTimeoutMs:0,queueTimeoutMs:0,streamHeartbeatMs:15000,maxQueue:8,maxBodyBytes:8*1024*1024,...raw,...overrides};
+  const config={host:'127.0.0.1',port:8787,publicOrigin:'',dataDir:'./data',browserPath:'',headless:true,requestTimeoutMs:0,queueTimeoutMs:0,streamHeartbeatMs:15000,maxQueue:8,maxConcurrent:1,maxBodyBytes:8*1024*1024,...raw,...overrides};
   config.dataDir=resolve(projectRoot,config.dataDir);
   if(!Number.isInteger(config.port)||config.port<0||config.port>65535)throw error('port 必须为 0–65535');
   for(const key of ['requestTimeoutMs','queueTimeoutMs'])if(!Number.isInteger(config[key])||config[key]<0||config[key]>2147483647)throw error(key+' 必须为非负毫秒数；0 表示不限制');
   if(!Number.isInteger(config.streamHeartbeatMs)||config.streamHeartbeatMs<10||config.streamHeartbeatMs>60000)throw error('streamHeartbeatMs 无效');
   if(!Number.isInteger(config.maxBodyBytes)||config.maxBodyBytes<1024||config.maxBodyBytes>16*1024*1024)throw error('maxBodyBytes 无效');
   if(!Number.isInteger(config.maxQueue)||config.maxQueue<0||config.maxQueue>100)throw error('maxQueue 无效');
+  if(!Number.isInteger(config.maxConcurrent)||config.maxConcurrent<1||config.maxConcurrent>16)throw error('maxConcurrent 必须为 1–16');
   if(typeof config.headless!=='boolean')throw error('headless 必须为布尔值');
   if(config.publicOrigin){const u=new URL(config.publicOrigin);if(!['http:','https:'].includes(u.protocol)||u.username||u.password||u.origin!==config.publicOrigin)throw error('publicOrigin 必须为不带路径的 HTTP(S) Origin');}
   if(config.browserPath&&!isAbsolute(config.browserPath))throw error('browserPath 必须为绝对路径');

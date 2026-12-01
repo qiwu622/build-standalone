@@ -188,13 +188,13 @@ export class BuildChatWorker {
         this.aborted(request);
         await this.click(send, sid, 'Send');
     }
-    async generateOne(model, body, request, chunk) {
+    async generateOne(model, body, request, chunk, prepared) {
         const resolved=resolveBuildModel(model);
         request.thinkingLevel=resolved.thinkingLevel;
         request.upstreamModel=resolved.model;
         request.googleThinkingLevel=null;
         request.buildUsage=null;
-        const context=makeAttachmentContext(buildInput(body),{documentOutput:resolved.outputMode==='document'});
+        const context=prepared??makeAttachmentContext(buildInput(body),{documentOutput:resolved.outputMode==='document'});
         const output=context.outputDocument;
         const documents=output?(this.documentTransport||new BuildDocumentOutput(this)):null;
         const transport=this.attachmentTransport;

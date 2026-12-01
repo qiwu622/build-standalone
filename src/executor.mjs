@@ -1,11 +1,14 @@
 import {join} from 'node:path';
-import {BuildChatWorker} from './build-chat.mjs';
+import {BuildChatWorker,buildInput} from './build-chat.mjs';
 import {BuildFileContext} from './build-file-context.mjs';
 import {makeAttachmentContext} from './build-attachment-context.mjs';
 import {AppError,checkAbort,error} from './errors.mjs';
 
 export class BuildExecutor {
   constructor({config,browsers,pool,store,log}){Object.assign(this,{config,browsers,pool,store,log});}
+  canStart(input) {
+    return this.pool.canStart(input.resolved.model,this.browsers.online?id=>this.browsers.online(id):undefined);
+  }
   async execute(input,{signal,requestId,deadline}) {
     checkAbort(signal);
     const request={request_id:requestId,model:input.alias,thinkingLevel:input.resolved.thinkingLevel,deadline:deadline??(this.config.requestTimeoutMs>0?Date.now()+this.config.requestTimeoutMs:Infinity)};
@@ -13,9 +16,7 @@ export class BuildExecutor {
     signal.addEventListener('abort',abort,{once:true});
     try {
       // Validate file expansion before starting any browser or selecting an account.
-      const {buildInput}=await import('./build-chat.mjs');
-      makeAttachmentContext(buildInput(input.body),{documentOutput:input.resolved.outputMode==='document'});
-      await this.pool.sync(this.store.accounts);
+      let prepared=makeAttachmentContext(buildInput(input.body),{documentOutput:input.resolved.outputMode==='document'});
       if(this.browsers.online&&!this.store.accounts.some(a=>a.enabled!==false&&this.browsers.online(a.id)))throw error('没有在线的浏览器扩展；请先在常用浏览器连接专用 Build 项目',503,'extension_disconnected');
       request.accountAvailable=this.browsers.online?id=>this.browsers.online(id):undefined;
       const text=await this.pool.run(input.resolved.model,request,async account=>{
@@ -25,7 +26,11 @@ export class BuildExecutor {
           const worker=new BuildChatWorker({cdp:action=>action(send),pool:this.pool,diagnostics:this.log});
           worker.current=request;worker.accountId=account.id;
           worker.contextTransport=new BuildFileContext(worker,{directory:join(this.config.dataDir,'context')});
-          try{return await worker.generateOne(input.alias,input.body,request);}
+          try{
+            const context=prepared;
+            prepared=undefined;
+            return await worker.generateOne(input.alias,input.body,request,undefined,context);
+          }
           catch(e){if(signal.aborted)throw signal.reason;throw e;}
         });
       });

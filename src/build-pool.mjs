@@ -3,6 +3,11 @@ import {buildBaseModels} from './build-thinking.mjs';
 // Persistent, model-specific account failover. This records observed availability,
 // not an invented Google subscription balance.
 const fail = (message,status,extra={}) => Object.assign(new Error(message),{status,...extra});
+function projectSlot(account) {
+    // Account-index and query differences can still refer to the same app.
+    const project = /\/apps\/([a-z0-9-]+)(?:[?#]|$)/i.exec(account.appURL||'')?.[1];
+    return project ? 'project:'+project.toLowerCase() : 'account:'+account.id;
+}
 const descriptions={permission_denied:'此模型权限被拒绝',app_unavailable:'Build 项目尚未就绪',login_required:'需要重新登录',subscription_required:'需要有效 Google AI 订阅',quota_exhausted:'观察到额度限制',rate_limited:'观察到请求频率限制'};
 function safeErrorSummary(error,classification){
     const status=Number.isInteger(error.status)&&error.status>=400&&error.status<=599?error.status:502;
@@ -29,7 +34,7 @@ export function classifyBuildFailure(error, now=Date.now()) {
 
 export class BuildAccountPool {
     constructor({state={},save=async()=>{},now=Date.now}={}) {
-        this.state=state;this.save=save;this.now=now;this.roster=[];
+        this.state=state;this.save=save;this.now=now;this.roster=[];this.inUse=new Set();
         state.accounts ||= {};state.activeByModel ||= {};
     }
     async sync(accounts) {
@@ -62,6 +67,10 @@ export class BuildAccountPool {
     }
     modelState(id,model) {return this.state.accounts[id].models[model] ||= {successes:0,attempts:0,quotaFailures:0};}
     eligible(a,model) {const s=this.state.accounts[a.id];return a.enabled!==false && !s.blocked && !(s.models[model]?.cooldownUntil>this.now());}
+    canStart(model,accountAvailable=()=>true) {
+        const candidates=this.roster.filter(a=>this.eligible(a,model)&&accountAvailable(a.id));
+        return !candidates.length||candidates.some(a=>!this.inUse.has(projectSlot(a)));
+    }
     async prefer(id,model='gemini-4-argon') {
         if(!buildBaseModels.some(([id])=>id===model))throw fail('不支持的 Build 模型',400);
         const account=this.roster.find(a=>a.id===id);
@@ -74,6 +83,7 @@ export class BuildAccountPool {
     async run(model,request,attempt) {
         if(!this.roster.length)throw fail('Build 账号池为空，请在管理页导入 Google 账号',503);
         const tried=new Set(), failures=[];
+        let lastFailure;
         const deadline=request.deadline??Infinity;
         while(tried.size<this.roster.length) {
             if(request.aborted)throw fail(request.abortReason||'客户端已断开',request.abortStatus||499);
@@ -81,30 +91,41 @@ export class BuildAccountPool {
             const active=this.state.activeByModel[model];
             const start=Math.max(0,this.roster.findIndex(a=>a.id===active));
             const ordered=[...this.roster.slice(start),...this.roster.slice(0,start)];
-            const account=ordered.find(a=>!tried.has(a.id)&&this.eligible(a,model)&&(!request.accountAvailable||request.accountAvailable(a.id)));
-            if(!account)break;
+            const candidates=ordered.filter(a=>!tried.has(a.id)&&this.eligible(a,model)&&(!request.accountAvailable||request.accountAvailable(a.id)));
+            const account=candidates.find(a=>!this.inUse.has(projectSlot(a)));
+            if(!account){
+                if(candidates.length)throw lastFailure||fail('可用 Build 项目正在生成，请等待空闲后重试',503,{code:'build_project_busy'});
+                break;
+            }
+            const slot=projectSlot(account);
             tried.add(account.id);
             const previous=this.state.activeByModel[model];
             this.state.activeByModel[model]=account.id;
             if(previous!==account.id)this.state.lastSwitch={from:previous||null,to:account.id,model,at:new Date(this.now()).toISOString(),reason:failures.at(-1)?.kind||'available_account'};
             const s=this.modelState(account.id,model);s.attempts++;s.lastAttemptAt=new Date(this.now()).toISOString();
-            await this.save();
+            this.inUse.add(slot);
             try {
-                const value=await attempt(account);
+                await this.save();
+                let value;
+                try {
+                    value=await attempt(account);
+                }catch(error) {
+                    const classification=classifyBuildFailure(error,this.now());
+                    s.lastError=safeErrorSummary(error,classification);s.lastFailureAt=new Date(this.now()).toISOString();
+                    if(!classification){await this.save();throw error;}
+                    lastFailure=error;
+                    failures.push(classification);
+                    if(classification.until) {
+                        if(['quota_exhausted','rate_limited'].includes(classification.kind))s.quotaFailures++;
+                        s.cooldownUntil=classification.until;s.cooldownReason=classification.kind;s.resetKnown=classification.resetKnown;
+                    }else {this.state.accounts[account.id].blocked=classification.kind;this.state.accounts[account.id].blockedReason=s.lastError;}
+                    await this.save();
+                    continue;
+                }
                 s.successes++;s.lastSuccessAt=new Date(this.now()).toISOString();s.lastError=null;
                 delete s.cooldownUntil;delete s.cooldownReason;delete s.resetKnown;
                 await this.save();return value;
-            }catch(error) {
-                const classification=classifyBuildFailure(error,this.now());
-                s.lastError=safeErrorSummary(error,classification);s.lastFailureAt=new Date(this.now()).toISOString();
-                if(!classification){await this.save();throw error;}
-                failures.push(classification);
-                if(classification.until) {
-                    if(['quota_exhausted','rate_limited'].includes(classification.kind))s.quotaFailures++;
-                    s.cooldownUntil=classification.until;s.cooldownReason=classification.kind;s.resetKnown=classification.resetKnown;
-                }else {this.state.accounts[account.id].blocked=classification.kind;this.state.accounts[account.id].blockedReason=s.lastError;}
-                await this.save();
-            }
+            }finally{this.inUse.delete(slot);}
         }
         const available=this.roster.filter(a=>a.enabled!==false&&!this.state.accounts[a.id].blocked&&(!request.accountAvailable||request.accountAvailable(a.id)));
         const next=available.map(a=>this.state.accounts[a.id].models[model]?.cooldownUntil).filter(t=>t>this.now());
@@ -119,7 +140,7 @@ export class BuildAccountPool {
             quotaNote:'Google 未提供 Build 订阅剩余次数；显示实际调用状态、冷却及本地成功次数。冷却结束不是已确认的额度重置。',
             accounts:this.roster.map(a=>{
                 const s=this.state.accounts[a.id];
-                return {id:a.id,name:a.name,email:a.email,authUser:a.auth_user||'0',blocked:s.blocked||null,reason:s.blockedReason||null,
+                return {id:a.id,name:a.name,email:a.email,authUser:a.auth_user||'0',busy:this.inUse.has(projectSlot(a)),blocked:s.blocked||null,reason:s.blockedReason||null,
                     quotaCheckedAt:s.quota?.checkedAt||null,quotaSource:s.quota?.source||null,
                     models:Object.fromEntries(buildBaseModels.map(([model])=>{
                         const m=s.models[model]||{};

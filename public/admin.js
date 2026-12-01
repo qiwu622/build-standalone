@@ -42,7 +42,7 @@ const statuses={available:'最近成功',unverified:'尚未验证',cooling:'冷�
 async function refresh(){
   const [state,logs]=await Promise.all([api('/admin/state'),api('/admin/logs')]);
   $('mode').textContent=state.mode==='demo'?'DEMO · 未调用 Google':'LIVE';$('dashboard').hidden=false;$('auth').hidden=true;
-  $('busy').textContent=state.busy?'执行中':'空闲';$('queued').textContent=state.queued;
+  $('busy').textContent=state.running?`${state.running} / ${state.maxConcurrent} 执行中`:state.busy?'管理操作中':'空闲';$('queued').textContent=state.queued;
   $('pair-browser').disabled=state.busy||state.mode==='demo';$('base-url').value=location.origin+'/v1';$('bridge-url').textContent=location.origin;
   const onboardingActive=await extensionState();autoDisabled=!extensionReady||state.busy||state.mode==='demo'||onboardingActive;$('auto-connect').disabled=autoDisabled;
   $('pair-browser').disabled=state.busy||state.mode==='demo'||onboardingActive;
@@ -51,14 +51,15 @@ async function refresh(){
   if(!state.accounts.length)$('accounts').append(element('p','暂无账号。安装本机连接器后，点击“登录并自动接入”。','hint'));
   for(const account of state.accounts){
     const connected=state.connections?.some(c=>c.accountId===account.id&&c.connected);
+    const pool=state.pool.accounts.find(a=>a.id===account.id);
     const row=element('div',undefined,'account'),head=element('div',undefined,'account-head'),title=element('div');
-    title.append(element('strong',account.email),element('small',(account.enabled?'已启用':'已停用')+' · '+(connected?'Build 执行连接在线':'Build 执行连接离线，当前无法调用；请查看上方连接器状态')));head.append(title);
+    title.append(element('strong',account.email),element('small',(account.enabled?'已启用':'已停用')+' · '+(connected?(pool?.busy?'Build 项目处理中':'Build 执行连接在线'):'Build 执行连接离线，当前无法调用；请查看上方连接器状态')));head.append(title);
     const controls=element('div',undefined,'row');
     controls.append(action(account.enabled?'停用':'启用',async()=>{await api('/admin/accounts/enabled',{id:account.id,enabled:!account.enabled});message('账号状态已更新');}));
     if(connected)controls.append(action('断开扩展',async()=>{await api('/admin/bridge/disconnect',{id:account.id});message('已断开扩展；Google 登录状态保留在浏览器。');}));
-    if(state.busy)for(const b of controls.children)b.disabled=true;
+    if(state.busy||state.queued)for(const b of controls.children)b.disabled=true;
     head.append(controls);row.append(head);
-    const modelStatus=element('div',undefined,'model-status'),pool=state.pool.accounts.find(a=>a.id===account.id);
+    const modelStatus=element('div',undefined,'model-status');
     for(const [model,value] of Object.entries(pool?.models||{}))modelStatus.append(element('span',`${model} · ${account.enabled?(statuses[value.status]||value.status):'已停用'} · 成功 ${value.successes}${value.retryAt?' · 可重试 '+new Date(value.retryAt).toLocaleTimeString():''}`));
     row.append(modelStatus);$('accounts').append(row);
   }

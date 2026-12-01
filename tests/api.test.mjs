@@ -7,6 +7,7 @@ import {error} from '../src/errors.mjs';
 import {unwrapFileReply} from '../src/build-file-context.mjs';
 import {buildInput} from '../src/build-chat.mjs';
 import {makeAttachmentContext} from '../src/build-attachment-context.mjs';
+import {BuildAccountPool} from '../src/build-pool.mjs';
 
 test('ordinary HTTP requests preserve interleaved and trailing instructions in attachments for JSON and SSE',async t=>{
  const received=[];const f=await fixture(t,{executor:{async execute(input){received.push(JSON.parse(makeAttachmentContext(buildInput(input.body)).files[0].text));return {text:'ORDER_OK'};}}});
@@ -55,6 +56,52 @@ test('queue waiting does not subtract time from the next execution budget',async
   while(!started)await new Promise(r=>setTimeout(r,2));
   const second=f.call('/v1/chat/completions',body);
   for(const p of [first,second])assert.equal((await p).status,200);
+});
+
+test('HTTP allows independent Build projects to overlap and queues a second request for the same project',async t=>{
+ const pool=new BuildAccountPool();
+ await pool.sync([
+  {id:'a',appURL:'https://aistudio.google.com/apps/app-a?authuser=0'},
+  {id:'alias',appURL:'https://aistudio.google.com/u/1/apps/app-a?authuser=1'},
+  {id:'b',appURL:'https://aistudio.google.com/apps/app-b'},
+ ]);
+ const seen=[],pending=[];
+ const availability=model=>id=>model==='gemini-4-hydrogen'?id==='b':id!=='b';
+ const executor={
+  canStart({resolved:{model}}){return pool.canStart(model,availability(model));},
+  async execute({resolved:{model}}){
+   const text=await pool.run(model,{accountAvailable:availability(model)},async account=>{
+    seen.push(account.id);
+    await new Promise(resolve=>pending.push(resolve));
+    return account.id;
+   });
+   return {text};
+  },
+ };
+ const f=await fixture(t,{executor,maxConcurrent:2,requestTimeoutMs:0});
+ const waitFor=async predicate=>{
+  for(let i=0;i<1000;i++){if(predicate())return;await new Promise(r=>setTimeout(r,5));}
+  assert.fail('scheduler state did not settle');
+ };
+ try{
+  const first=f.call('/v1/chat/completions',body);
+  await waitFor(()=>seen.length===1);
+  const queued=f.call('/v1/chat/completions',body);
+  await waitFor(()=>f.service.scheduler.queue.length===1);
+  const parallel=f.call('/v1/chat/completions',{...body,model:'gemini-4-hydrogen'});
+  await waitFor(()=>seen.length===2);
+  assert.deepEqual(seen,['a','b']);
+  assert.equal(f.service.scheduler.running,2);
+  assert.equal(f.service.scheduler.queue.length,1);
+  pending.shift()();
+  await waitFor(()=>seen.length===3);
+  assert.deepEqual(seen,['a','b','a']);
+  pending.splice(0).forEach(done=>done());
+  for(const response of await Promise.all([first,queued,parallel]))assert.equal(response.status,200);
+ }finally{
+  f.service.scheduler.close();
+  pending.splice(0).forEach(done=>done());
+ }
 });
 
 test('delayed SSE sends keepalive comments and an explicit error frame on failure',async t=>{

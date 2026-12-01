@@ -1,4 +1,6 @@
-# Build Standalone 0.7.2
+# Build Standalone 0.8.0
+
+多账号可以同时运行。连接多个独立 Build 项目后，在 `config.json` 设置 `"maxConcurrent": 3` 并重启，最多同时处理 3 个请求。默认仍为 1 路。同一项目一次只跑一个请求，管理页显示执行数、排队数及各项目状态。每次执行复用预检准备好的附件，交给浏览器后释放服务进程中的附件副本。
 
 模型列表包含 `gemini-4-hydrogen` 和 `gemini-4-neon`。Build 根据 Usage 识别 Free 与 Google AI 订阅，Free 模式请求标为 Paid 的 Argon 或 Neon 时会提示权限不足。常用浏览器连接器沿用 0.7.0。
 
@@ -103,7 +105,7 @@ Invoke-RestMethod http://127.0.0.1:8787/v1/models -Headers $Headers
 
 只接受文本；工具、图片和强制 JSON 等未实现能力明确拒绝。客户端附带的 `temperature`、`top_p`、`top_k`、惩罚系数、`stop`、`seed`、`logprobs`、`logit_bias`、`prediction` 等可选生成参数自动忽略，使用 Build 原生默认设置，无需在客户端逐项关闭。`reasoning_effort` 也忽略，思考强度仍由模型名后缀决定。该兼容处理同时适用于普通模型、`build/` 和 `build-st/` 模型，以及流式和非流式请求。每次 API 请求创建新聊天，仅使用本次传入的系统与历史。`max_tokens` / `max_completion_tokens` 是输出长度提示，不保证硬截断；token 用量未知，`usage: null`。
 
-`stream: true` 等完整答案结束后发出正文事件、stop、`[DONE]`；响应头 `x-build-streaming: buffered`。等待期间每 15 秒发送 SSE 保活注释；若已经发送响应头后失败，通过包含 `error` 的 SSE 数据帧报告，日志保留真实错误状态。请求在有界串行队列执行，排队时限与执行时限独立，默认均关闭。取消、断连、账号/模型核对失败或清理失败都会报错，不能当作成功回复。
+`stream: true` 等完整答案结束后发出正文事件、stop、`[DONE]`；响应头 `x-build-streaming: buffered`。等待期间每 15 秒发送 SSE 保活注释；若已经发送响应头后失败，通过包含 `error` 的 SSE 数据帧报告，日志保留真实错误状态。等待队列由 `maxQueue` 限制，排队时限与执行时限独立，默认均关闭。取消、断连、账号/模型核对失败或清理失败都会报错。
 
 普通模型允许 `system/developer` 指令出现在历史中间或末尾，附件保留所有消息的角色、顺序和文本；最后一条非指令消息仍需为 `user`。每次将完整有序历史打包成一份请求专属 `.txt` 聊天附件，输入框只发送读取附件和回复的短指令；无需反复保存项目文件。酒馆专用模型保留预设进入输入框，历史和世界书等背景改为一份原生 `.txt` 聊天附件；附件保存背景全文及消息顺序索引，不保存预设正文。两种方式的文件展开上限均为 8 MiB，通过浏览器中的 File 对象上传，不读取任意本机文件。每次请求新开聊天，发送前核对附件，清理本次遗留草稿；升级后若发现旧版上下文文件，先清理再继续。
 

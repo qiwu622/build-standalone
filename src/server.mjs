@@ -24,7 +24,7 @@ function waitResult(promise,signal) {
   });
 }
 export function createService({config,credentials,executor,store,pool,browsers,log,demo=false,instanceId=randomUUID(),onShutdown}) {
-  const scheduler=new Scheduler(config.maxQueue),active=new Map();let closing=false,adminBusy=false;
+  const scheduler=new Scheduler(config.maxQueue,config.maxConcurrent),active=new Map();let closing=false,adminBusy=false;
   const adminOperation=async fn=>{
     if(adminBusy||scheduler.busy||scheduler.queue.length)throw error('请等待当前操作完成',409,'busy');
     adminBusy=true;try{return await fn();}finally{adminBusy=false;}
@@ -94,14 +94,14 @@ export function createService({config,credentials,executor,store,pool,browsers,l
           const deadline=config.requestTimeoutMs>0?Date.now()+config.requestTimeoutMs:Infinity;
           if(config.requestTimeoutMs>0)timer=setTimeout(()=>controller.abort(error('Build 执行达到配置时限',504,'request_timeout')),config.requestTimeoutMs);
           return executor.execute(parsed,{signal:controller.signal,requestId,deadline});
-        },controller.signal);
+        },controller.signal,()=>executor.canStart?.(parsed)??true);
         result=await waitResult(task,controller.signal);
         const output=completion(parsed.responseModel||parsed.alias,result.text,parsed.toolContext);
         if(parsed.stream){if(!res.headersSent)res.writeHead(200,{'content-type':'text/event-stream; charset=utf-8'});res.end(bufferedSSE(output));}
         else json(res,200,output);
         return;
       }
-      if(req.method==='GET'&&path==='/admin/state')return json(res,200,{instanceId,mode:demo?'demo':'live',busy:scheduler.busy||adminBusy,queued:scheduler.queue.length,accounts:store.accounts,pool:pool.snapshot(),login:browsers?.login?{id:browsers.login.id,startedAt:browsers.login.startedAt}:null,connectionMode:browsers?.pairing?'extension':'legacy',connections:browsers?.snapshot?.()||[],streaming:'buffered',upstreamVerified:false});
+      if(req.method==='GET'&&path==='/admin/state')return json(res,200,{instanceId,mode:demo?'demo':'live',busy:scheduler.busy||adminBusy,running:scheduler.running,maxConcurrent:scheduler.maxConcurrent,queued:scheduler.queue.length,accounts:store.accounts,pool:pool.snapshot(),login:browsers?.login?{id:browsers.login.id,startedAt:browsers.login.startedAt}:null,connectionMode:browsers?.pairing?'extension':'legacy',connections:browsers?.snapshot?.()||[],streaming:'buffered',upstreamVerified:false});
       if(req.method==='GET'&&path==='/admin/logs')return json(res,200,{records:await log.recent()});
       if(req.method==='GET'&&path==='/admin/client-config')return json(res,200,{apiKey:credentials.apiKey});
       if(req.method==='POST'&&path==='/admin/bridge/automatic') {

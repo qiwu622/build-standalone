@@ -9,5 +9,6 @@
   "queueTimeoutMs": 0,
   "streamHeartbeatMs": 15000,
   "maxQueue": 8,
+  "maxConcurrent": 1,
   "maxBodyBytes": 8388608
 }
